@@ -1,0 +1,80 @@
+# Investor's Clock - start-up program (changed only over the USB cable).
+#
+# CircuitPython runs this file first. It runs the clock program in clock_app.py,
+# which can be replaced over Wi-Fi (see ota.py). If a newly installed version
+# crashes or never finishes starting, this puts the previous version back.
+# If the clock program crashes for any other reason, the error is shown on the
+# panel for a minute and the clock restarts.
+
+import time
+import traceback
+
+import supervisor
+
+import ota
+
+try:
+    ota.start_note = ota.boot_check()
+except Exception as err:
+    print("Start-up update check failed:", repr(err))
+
+
+def show_error(top, middle, bottom):
+    """Show three short lines on the panel with a fresh display setup."""
+    try:
+        import board
+        import displayio
+        import framebufferio
+        import rgbmatrix
+        import terminalio
+        from adafruit_display_text import label
+
+        displayio.release_displays()
+        matrix = rgbmatrix.RGBMatrix(
+            width=64, height=32, bit_depth=1,
+            rgb_pins=[board.MTX_R1, board.MTX_G1, board.MTX_B1,
+                      board.MTX_R2, board.MTX_G2, board.MTX_B2],
+            addr_pins=[board.MTX_ADDRA, board.MTX_ADDRB, board.MTX_ADDRC, board.MTX_ADDRD],
+            clock_pin=board.MTX_CLK, latch_pin=board.MTX_LAT, output_enable_pin=board.MTX_OE)
+        display = framebufferio.FramebufferDisplay(matrix, auto_refresh=False)
+        group = displayio.Group()
+        for row, words in enumerate((top, middle, bottom)):
+            item = label.Label(terminalio.FONT, text=words[:10] or " ", color=0x00FFFF)
+            item.anchor_point = (0, 0)
+            item.anchored_position = (1, -2 + 10 * row)
+            group.append(item)
+        display.root_group = group
+        display.refresh()
+    except Exception as err:
+        print("Could not show the error on the panel:", repr(err))
+
+
+try:
+    import clock_app  # runs the clock; it only comes back here with an error
+except Exception as err:
+    if type(err).__name__ == "ReloadException":
+        raise  # a normal restart request, not an error
+    print("The clock program stopped with an error:")
+    traceback.print_exception(err)
+    text = "".join(traceback.format_exception(err))
+    line = "?"
+    at = text.rfind("line ")
+    if at >= 0:
+        line = text[at + 5:].split(",")[0].split("\n")[0].strip()
+
+    undone = None
+    try:
+        state = ota.load_state()
+        if state["pending"]:
+            undone = ota.undo(state, "it crashed: " + type(err).__name__)
+    except Exception as err2:
+        print("Could not undo the update:", repr(err2))
+
+    try:
+        import wifi
+        wifi.radio.enabled = False  # Wi-Fi bursts disturb the panel
+    except Exception:
+        pass
+    show_error(type(err).__name__, "LINE " + line[:5], undone or "RESTART")
+    time.sleep(5 if undone else 60)
+    supervisor.reload()
