@@ -1,10 +1,15 @@
 {
-  "version": 2,
+  "version": 3,
   "files": [
     {
       "name": "clock_app.py",
-      "size": 34578,
-      "sha256": "e07a0503866eb043bcb3e94fcf0e4721ec663bf927ff98902b7ba75d7af98ac4"
+      "size": 37019,
+      "sha256": "698a439bbedad0173ae97e02470eb913a02d32828d13cd980af92fc0a97ce56c"
+    },
+    {
+      "name": "wifi_setup.py",
+      "size": 15288,
+      "sha256": "faf4666155c769f2b90c151d2253e817c38823b998e03346d3cfbceb20e1ffad"
     }
   ]
 }

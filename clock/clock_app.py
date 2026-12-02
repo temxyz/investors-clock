@@ -6,20 +6,22 @@
 #   bottom a bar that fills as the session goes on
 #   corner a small dot, lit while Wi-Fi is on
 #
-# Buttons on the board:  UP = update now,  DOWN = next ticker.
+# Buttons on the board:  UP = update now,  DOWN = next ticker,
+#                        hold DOWN for 3 seconds = Wi-Fi setup from a phone.
 #
 # The iPhone app sends settings through Adafruit IO (feed "clock-settings"); the
 # clock reads them during its normal updates and reports back on "clock-status".
 # New versions of this file arrive from GitHub by themselves (see ota.py).
 #
-# Set these in settings.toml on the CIRCUITPY drive:
-#   CIRCUITPY_WIFI_SSID / CIRCUITPY_WIFI_PASSWORD   your 2.4 GHz Wi-Fi
+# Wi-Fi is normally set up from a phone (see wifi_setup.py). Set these in
+# settings.toml on the CIRCUITPY drive:
+#   CIRCUITPY_WIFI_SSID / CIRCUITPY_WIFI_PASSWORD   2.4 GHz Wi-Fi, used if none was set up from a phone
 #   FINNHUB_API_KEY                                 free key from finnhub.io
 #   TICKERS                                         used until the app sends a watchlist
 #   QUOTE_SECONDS                                   how often to fetch prices while the market is open
 #   ADAFRUIT_AIO_USERNAME / ADAFRUIT_AIO_KEY        your Adafruit IO login, for the app
 
-FW_VERSION = 2
+FW_VERSION = 3
 
 import gc
 import json
@@ -42,6 +44,7 @@ import adafruit_requests
 from adafruit_display_text import label
 
 import ota
+import wifi_setup
 
 # ---------- settings ----------
 NO_RED = True  # red flickers (loose plug), so red is never used
@@ -69,6 +72,9 @@ def clean_symbol(value):
 
 SSID = setting("CIRCUITPY_WIFI_SSID", "")
 PASSWORD = setting("CIRCUITPY_WIFI_PASSWORD", "")
+_saved_ssid, _saved_password = wifi_setup.load_wifi()
+if _saved_ssid:
+    SSID, PASSWORD = _saved_ssid, _saved_password  # chosen in setup mode on a phone
 API_KEY = setting("FINNHUB_API_KEY", "")
 AIO_USER = str(setting("ADAFRUIT_AIO_USERNAME", "")).strip()
 AIO_KEY = str(setting("ADAFRUIT_AIO_KEY", "")).strip()
@@ -223,6 +229,17 @@ def set_text(lbl, value, colour=None):
 
 
 # ---------- buttons ----------
+# DOWN held while the clock starts: go straight to Wi-Fi setup.
+down_at_start = False
+try:
+    import digitalio
+    _down = digitalio.DigitalInOut(board.BUTTON_DOWN)
+    _down.switch_to_input(pull=digitalio.Pull.UP)  # pressed = low
+    down_at_start = not _down.value
+    _down.deinit()
+except Exception as err:
+    print("DOWN button not readable:", repr(err))
+
 buttons = None
 try:
     import keypad
@@ -231,17 +248,16 @@ except Exception as err:
     print("Buttons not available:", repr(err))
 
 
-def pressed_buttons():
-    """Key numbers pressed since last time: 0 = UP, 1 = DOWN."""
-    keys = []
+def button_events():
+    """(key, pressed) since last time. key 0 = UP, 1 = DOWN; pressed False = let go."""
+    events = []
     if buttons is None:
-        return keys
+        return events
     event = buttons.events.get()
     while event:
-        if event.pressed:
-            keys.append(event.key_number)
+        events.append((event.key_number, event.pressed))
         event = buttons.events.get()
-    return keys
+    return events
 
 
 # ---------- quotes ----------
@@ -892,6 +908,32 @@ def network_cycle(now):
     return installed
 
 
+# ---------- Wi-Fi setup mode ----------
+SETUP_HOLD_NS = 3_000_000_000  # hold DOWN this long for Wi-Fi setup
+WIFI_FAILURES = ("NO NETWORK", "WRONG PASS", "WIFI FAIL", "WIFI SLOW")
+
+
+def show_setup(top, middle, bottom):
+    show_message(top, middle)
+    show_status(bottom)
+    display.refresh()
+
+
+def enter_setup(can_leave, error=None):
+    """Wi-Fi setup from a phone (see wifi_setup.py). Never returns: the clock
+    restarts when it's done."""
+    print("Wi-Fi setup mode")
+    try:
+        if pool is not None:
+            adafruit_connection_manager.connection_manager_close_all(pool)
+    except Exception as err:
+        print("Closing connections:", repr(err))
+    matrix.brightness = 1.0
+    show_wifi_dot(True)
+    wifi_setup.run(adafruit_connection_manager.get_radio_socketpool(wifi.radio),
+                   show_setup, buttons, can_leave, error)
+
+
 # ---------- main loop ----------
 show_message("HELLO", "v{}".format(FW_VERSION))
 show_status("WIFI..." if HAVE_WIFI else "SET WIFI")
@@ -908,6 +950,11 @@ if ota.start_note:
     display.refresh()
     time.sleep(5)
 
+if not HAVE_WIFI:
+    enter_setup(can_leave=False)  # a new clock: set up Wi-Fi first
+elif down_at_start:
+    enter_setup(can_leave=True)
+
 index = 0
 last_swap = -100
 next_fetch = 0
@@ -916,20 +963,26 @@ last_second = -1
 panel_on = True
 wake_until = 0
 shown = None
+down_since = None  # when DOWN was pressed, while it's held
 
 while True:
     now = uptime()
-    keys = pressed_buttons()
-    if not keys and now == last_second:
+    events = button_events()
+    for key, pressed in events:
+        if key == 0 and pressed:  # UP: update now
+            next_fetch = now
+        elif key == 1 and pressed:  # DOWN: what it does depends on how long it's held
+            down_since = time.monotonic_ns()
+        elif key == 1 and down_since is not None:  # let go within 3 s: next ticker
+            down_since = None
+            last_swap = -100
+            wake_until = now + 30  # also lights the panel at night
+    if down_since is not None and time.monotonic_ns() - down_since >= SETUP_HOLD_NS:
+        enter_setup(can_leave=True)  # held 3 s: Wi-Fi setup
+    if not events and now == last_second:
         time.sleep(0.05)  # check the buttons often, redraw once a second
         continue
     last_second = now
-    for key in keys:
-        if key == 0:     # UP: update now
-            next_fetch = now
-        elif key == 1:   # DOWN: next ticker (and wake the panel at night)
-            last_swap = -100
-            wake_until = now + 30
 
     if HAVE_WIFI and now >= next_fetch:
         if network_cycle(now):
@@ -971,6 +1024,13 @@ while True:
             draw_bar(0)
             display.refresh()
             continue
+
+    if utc_offset is None and wifi_status in WIFI_FAILURES:
+        # no Wi-Fi yet: say why, and how to fix it from a phone
+        show_message("WIFI", wifi_status)
+        show_status("HOLD DOWN" if (now // 3) % 2 == 0 else "FOR SETUP")
+        display.refresh()
+        continue
 
     if now - last_swap >= CYCLE_SECONDS:
         last_swap = now

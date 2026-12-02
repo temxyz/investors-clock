@@ -14,7 +14,7 @@ app = open(os.path.join(HERE, "clock_app.py"), "rb").read()
 version = int(re.search(rb"^FW_VERSION = (\d+)", app, re.M).group(1))
 files = []
 for name in sorted(os.listdir(HERE)):
-    if name == "manifest.json" or name.startswith("."):
+    if name == "manifest.json" or name.startswith(".") or os.path.isdir(os.path.join(HERE, name)):
         continue
     data = open(os.path.join(HERE, name), "rb").read()
     files.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
